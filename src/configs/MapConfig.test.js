@@ -41,8 +41,17 @@ describe("MapConfig", () => {
       expect(new MapConfig({ x: 0.1, y: 0.1, bearing: -90 }).bearing).toBe(270);
     });
 
-        it("complains when neither a [X, Y], an entity or a focus entity is given", () => {
-      expect(() =>  new MapConfig({})).toThrowError("We need a map latitude & longitude; set at least [x, y], a focus_entity or have at least 1 entities defined.");
+    it("shows each entity's hover tooltip unless the entity or the card turns it off", () => {
+      const ids = (c) => new MapConfig(c).entities.map(e => [e.id, e.showTooltip]);
+      expect(ids({ entities: ["a", { entity: "b", tooltip: false }] })).toEqual([["a", true], ["b", false]]);
+      expect(ids({ tooltip: false, entities: ["a", { entity: "b", tooltip: true }] })).toEqual([["a", false], ["b", true]]);
+    });
+
+    it("is empty, not an error, when neither a [X, Y], an entity or a focus entity is given", () => {
+      expect(new MapConfig({}).isEmpty).toBe(true);
+      expect(new MapConfig({ x: 0.1, y: 0.1 }).isEmpty).toBe(false);
+      expect(new MapConfig({ entities: ["zone.home"] }).isEmpty).toBe(false);
+      expect(new MapConfig({ focus_entity: "zone.home" }).isEmpty).toBe(false);
     });
 
   });

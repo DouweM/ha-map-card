@@ -62,6 +62,12 @@ export default class MapCard extends LitElement {
     if (this.map) {
       this._teardown();
     }
+    // Nothing to place the map by yet (MapConfig.isEmpty): wait for a config
+    // that has, rather than draw a map with no view.
+    if (this._config.isEmpty) {
+      Logger.debug("[MapCard] No entities or centre yet; waiting");
+      return;
+    }
 
     this.themeMode = this._config.themeMode;
     this.map = this._setupMap();
@@ -100,14 +106,47 @@ export default class MapCard extends LitElement {
   }
 
   firstUpdated() {
-    if (this.hass) {
+    this._watchShown();
+    if (this.hass && this._isShown()) {
       this.setup();
     }
   };
 
+  /**
+   * Whether the card is laid out at all. A dashboard can hold many copies of a
+   * map, each hidden by a visibility condition (display: none somewhere above
+   * it) until its case comes up; building a Leaflet map, its tiles and its
+   * overlays for each is most of the cost of such a view. A hidden card waits,
+   * and is built when it is first shown.
+   */
+  _isShown() {
+    return this.getClientRects().length > 0;
+  }
+
+  /** Build the map once a card that was hidden at setup time is shown. */
+  _watchShown() {
+    if (typeof ResizeObserver !== "function") return;
+    if (!this._shownObserver) {
+      this._shownObserver = new ResizeObserver(() => {
+        if (this.setupNeeded && this._isShown()) {
+          this.requestUpdate();
+        }
+      });
+      this._shownObserver.observe(this);
+    }
+    // The element itself may be inline, which a ResizeObserver always sees as
+    // 0 x 0; its ha-card is a block that gets a size when shown. On first mount
+    // it only exists from firstUpdated on, which calls this again.
+    const card = this.shadowRoot?.querySelector?.("ha-card");
+    if (card && card !== this._shownCard) {
+      this._shownObserver.observe(card);
+      this._shownCard = card;
+    }
+  }
+
   render() {
 
-    if (this.setupNeeded && this.hass && this.shadowRoot?.querySelector('#map')) {
+    if (this.setupNeeded && this.hass && this.shadowRoot?.querySelector('#map') && this._isShown()) {
       this.setup();
     }
 
@@ -158,6 +197,7 @@ export default class MapCard extends LitElement {
   }
 
   _fitMap() {
+    if (!this.map || !this.initialViewRenderService) return;
     this.initialViewRenderService.setup();
   }
 
@@ -289,9 +329,40 @@ export default class MapCard extends LitElement {
 
 
   setConfig(config) {
+    const next = new MapConfig(config);
+    // A card that fills its entities in (auto-entities) sets a new config each
+    // time its list changes. When nothing but the entities changed, and the
+    // map is already drawn, change its markers in place: rebuilding the map
+    // reloads every tile and overlay. An identical config changes nothing.
+    if (this.map && !this.setupNeeded && this.config && this.map._loaded && !next.isEmpty
+        && this._sameButEntities(this.config, config)
+        && this.entitiesRenderService.setEntities(next.entities)) {
+      const changed = JSON.stringify(this.config.entities ?? []) !== JSON.stringify(config.entities ?? []);
+      this.config = config;
+      this._config = next;
+      this.initialViewRenderService.config = next;
+      if (changed) {
+        // As a rebuild would: the view the config asks for, now with these
+        // entities. Through setup(), which waits until the map has a size: a
+        // hidden map fitted now would come back at world zoom.
+        try {
+          this.initialViewRenderService.setup();
+        } catch (e) {
+          Logger.error(e);
+        }
+      }
+      this.requestUpdate();
+      return;
+    }
     this.config = config;
-    this._config = new MapConfig(config);
+    this._config = next;
     this.setupNeeded = true;
+  }
+
+  /** Whether two card configs differ in their `entities` at most. */
+  _sameButEntities(a, b) {
+    const rest = (c) => JSON.stringify({...c, entities: undefined});
+    return rest(a) === rest(b);
   }
 
   // The height of your card. Home Assistant uses this to automatically
@@ -302,6 +373,7 @@ export default class MapCard extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this._watchShown();
     Logger.debug("[MapCard.connectedCallback] called");
     if (this.setupNeeded) {
       this.requestUpdate();
@@ -327,6 +399,9 @@ export default class MapCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._shownObserver?.disconnect();
+    this._shownObserver = undefined;
+    this._shownCard = undefined;
     Logger.debug("[MapCard.disconnectedCallback] called");
     if (this.map) {
       this._teardown();

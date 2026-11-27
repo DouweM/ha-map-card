@@ -25,6 +25,8 @@ describe('MapCard', () => {
     card.shadowRoot = {
       querySelector: jest.fn()
     };
+    // Laid out, unless a test hides it.
+    card.getClientRects = () => [{}];
   });
 
   describe('firstUpdated', () => {
@@ -38,6 +40,15 @@ describe('MapCard', () => {
 
     it('should not call setup() when hass is unavailable', () => {
       card.hass = undefined;
+
+      card.firstUpdated();
+
+      expect(card.setup).not.toHaveBeenCalled();
+    });
+
+    it('waits while the card is hidden (display: none somewhere above it)', () => {
+      card.hass = { states: {}, themes: {} };
+      card.getClientRects = () => [];
 
       card.firstUpdated();
 
@@ -63,6 +74,19 @@ describe('MapCard', () => {
 
       expect(card.setup).toHaveBeenCalled();
       expect(card.shadowRoot.querySelector).toHaveBeenCalledWith('#map');
+    });
+
+    it('does not build a hidden card, and builds it once shown', () => {
+      card.setupNeeded = true;
+      card.shadowRoot.querySelector.mockReturnValue(document.createElement('div'));
+      card.getClientRects = () => [];
+
+      card.render();
+      expect(card.setup).not.toHaveBeenCalled();
+
+      card.getClientRects = () => [{}];
+      card.render();
+      expect(card.setup).toHaveBeenCalled();
     });
 
     it('should not call setup() when setupNeeded is false', () => {

@@ -96,6 +96,48 @@ export default class EntitiesRenderService {
     }
   }
 
+  /**
+   * Swap to a new list of entities without rebuilding the map: an entity whose
+   * config is unchanged keeps its marker, new ones are added, gone ones
+   * removed, in the new order (which a spread follows). Only plain entities
+   * (Entity.isPlain) can come or go this way; returns false, changing nothing,
+   * when any other would, and the caller rebuilds.
+   * @param {[EntityConfig]} entityConfigs
+   * @returns {boolean}
+   */
+  setEntities(entityConfigs) {
+    const key = (config) => JSON.stringify(config);
+    const old = new Map();
+    for (const entity of this.entities) {
+      const k = key(entity.config);
+      old.set(k, [...(old.get(k) ?? []), entity]);
+    }
+    const plan = entityConfigs.map((config) => {
+      const kept = old.get(key(config))?.shift();
+      return kept ? {entity: kept} : {config};
+    });
+    const gone = [...old.values()].flat();
+    if (plan.some((p) => p.config && !Entity.isPlain(p.config)) || gone.some((e) => !Entity.isPlain(e.config))) {
+      return false;
+    }
+    gone.forEach((entity) => entity.remove(this.markerClusterGroup));
+    this.entityConfigs = entityConfigs;
+    this.entities = plan.map((p) => {
+      if (p.entity) return p.entity;
+      try {
+        const entity = new Entity(p.config, this.hass, this.map, this.historyService, this.dateRangeManager, this.linkedEntityService, this.isDarkMode);
+        entity.setup(this.markerClusterGroup);
+        return entity;
+      } catch (e) {
+        Logger.error("Entity: " + p.config.id + " skipped due to missing data", e);
+        HaMapUtilities.renderWarningOnMap(this.map, "Entity: " + p.config.id + " could not be loaded. See console for details.");
+        return null;
+      }
+    }).filter(v => v);
+    Logger.debug(`[EntitiesRenderService.setEntities]: ${gone.length} removed, ${plan.filter(p => p.config).length} added in place`);
+    return true;
+  }
+
   _setupFollowPauseListeners() {
     this._pauseFollow = () => {
       if (this._isAutoFitting) { return; }
@@ -313,6 +355,7 @@ export default class EntitiesRenderService {
         if (entity.marker && entity.config.group !== false && this.map.hasLayer(entity.marker)) {
           this.map.removeLayer(entity.marker);
           this.markerClusterGroup.addLayer(entity.marker);
+          entity._clusterGroup = this.markerClusterGroup;
         }
       });
     } else {
@@ -328,6 +371,7 @@ export default class EntitiesRenderService {
         if (entity.marker && !this.map.hasLayer(entity.marker)) {
           entity.marker.addTo(this.map);
         }
+        entity._clusterGroup = null;
       });
     }
   }

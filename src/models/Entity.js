@@ -203,6 +203,36 @@ export default class Entity {
   }
 
   /**
+   * Whether this config draws only a marker: no history, circle or GeoJSON,
+   * nothing subscribed. Only such an entity can be added or removed in place
+   * (EntitiesRenderService.setEntities); anything more rebuilds the map.
+   * @param {EntityConfig} config
+   * @returns {boolean}
+   */
+  static isPlain(config) {
+    return !config.hasHistory && !config.usingDateRangeManager && !config.historyStartEntity
+      && !config.historyEndEntity && !config.circleConfig?.enabled && !config.geoJsonConfig?.enabled;
+  }
+
+  /**
+   * Take a plain entity's marker off the map (see isPlain).
+   * @param {L.MarkerClusterGroup} [clusterGroup] the map's current cluster
+   *   group, which may hold the marker even when this entity never noted it
+   */
+  remove(clusterGroup = null) {
+    if (this._onZoomEnd) {
+      this.map.off("zoomend", this._onZoomEnd);
+      this._onZoomEnd = null;
+    }
+    if (this.marker) {
+      clusterGroup?.removeLayer(this.marker);
+      if (this._clusterGroup && this._clusterGroup !== clusterGroup) this._clusterGroup.removeLayer(this.marker);
+      this.marker.remove();
+      this.marker = null;
+    }
+  }
+
+  /**
    * Remove and rebuild the marker in place (preserving cluster membership).
    * @private
    */
@@ -532,7 +562,7 @@ export default class Entity {
     // Instant hover label: a Leaflet tooltip opens on mouseover with no delay,
     // unlike the native `title` attribute (which the browser holds ~1s). The
     // distance feature (setup) rebinds a permanent tooltip when configured.
-    if (!this.config.distanceEntity) {
+    if (!this.config.distanceEntity && this.config.showTooltip !== false) {
       marker.bindTooltip(this.tooltip, {
         direction: "top",
         offset: [0, -this.config.size / 2 - 4]

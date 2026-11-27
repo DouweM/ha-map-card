@@ -90,6 +90,9 @@ export default class EntityConfig {
     this.prefix = config.display === "attribute" ? (config.prefix ? config.prefix : "") : "";
     this.suffix = config.display === "attribute" ? (config.suffix ? config.suffix : "") : "";
     this.label = config.label;
+    // The name shown on hover (or a tap on a touch screen); `tooltip: false` on
+    // the entity, or on the card for all of them, leaves it out.
+    this.showTooltip = config.tooltip ?? defaults?.tooltip ?? true;
     this.size = config.size ? config.size : 48;
     // If historyLineColor not set, inherit icon color
     this.color = config.color ?? this._generateRandomColor();

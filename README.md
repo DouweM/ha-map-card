@@ -109,6 +109,7 @@ Either the name of the `entity` or:
 | `picture`              |                                       | Set a custom picture to use on the marker.                                                    |
 | `icon`                 |                                       | Set a custom icon to use if `display` is set to `icon`. e.g. `mdi:cake`                           |
 | `label`                |                                       | Set a custom text label to display on the marker (overrides auto-generated initials). On picture markers, `label` / `prefix` / `suffix` overlay the photo; auto-generated initials do not. |
+| `tooltip`              | `true`                                | `false` leaves out the name shown when hovering over (or tapping) the marker. Also a card option, as the default for every entity. |
 | `attribute`            |                                       | Set an attribute to use if `display` is set to `attribute`. e.g. `speed`                |
 | `prefix`            |                                       | Optional prefix for a value if `display` is set to `attribute`                |
 | `suffix`            |                                       | Optional suffix for a value if `display` is set to `attribute`                |

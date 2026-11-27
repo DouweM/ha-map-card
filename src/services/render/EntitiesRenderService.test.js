@@ -1,3 +1,4 @@
+import HaMapUtilities from "../../util/HaMapUtilities";
 import FocusFollowConfig from "../../configs/FocusFollowConfig";
 import EntitiesRenderService from "./EntitiesRenderService";
 import L, { LatLng, latLng, point } from "leaflet";
@@ -26,6 +27,60 @@ describe("EntitiesRenderService", () => {
       expect(service.hass).toBe(nextHass);
       expect(entity.hass).toBe(nextHass);
       expect(entity.update).toHaveBeenCalled();
+    });
+  });
+
+  describe("setEntities", () => {
+    const plain = (id) => ({ id, hasHistory: false, circleConfig: { enabled: false }, geoJsonConfig: { enabled: false } });
+    const existing = (config) => ({ config, remove: jest.fn() });
+    const service = (entities) => {
+      const s = new EntitiesRenderService({}, {}, new FocusFollowConfig("none"), entities.map(e => e.config), {}, {}, {}, false, "spread");
+      s.entities = entities;
+      return s;
+    };
+
+    it("keeps unchanged entities, in the new order, and removes gone ones", () => {
+      const a = existing(plain("a")), b = existing(plain("b")), c = existing(plain("c"));
+      const s = service([a, b, c]);
+      expect(s.setEntities([plain("c"), plain("a")])).toBe(true);
+      expect(s.entities).toEqual([c, a]);
+      expect(b.remove).toHaveBeenCalled();
+      expect(a.remove).not.toHaveBeenCalled();
+    });
+
+    it("takes a removed marker out of the map's current cluster group", () => {
+      const a = existing(plain("a")), b = existing(plain("b"));
+      const s = service([a, b]);
+      s.markerClusterGroup = { removeLayer: jest.fn() };
+      s.setEntities([plain("a")]);
+      expect(b.remove).toHaveBeenCalledWith(s.markerClusterGroup);
+    });
+
+    it("refuses, changing nothing, when an entity with history would go", () => {
+      const a = existing(plain("a")), h = existing({ ...plain("h"), hasHistory: true });
+      const s = service([a, h]);
+      expect(s.setEntities([plain("a")])).toBe(false);
+      expect(s.entities).toEqual([a, h]);
+      expect(h.remove).not.toHaveBeenCalled();
+    });
+
+    it("refuses when a new entity has a circle", () => {
+      const a = existing(plain("a"));
+      const s = service([a]);
+      expect(s.setEntities([plain("a"), { ...plain("c"), circleConfig: { enabled: true } }])).toBe(false);
+      expect(s.entities).toEqual([a]);
+    });
+
+    it("treats a changed config for the same entity as gone and new", () => {
+      const a = existing(plain("a"));
+      const s = service([a]);
+      // A new plain entity is built for real; without a map that fails, is
+      // skipped, and says so on the map.
+      const warn = jest.spyOn(HaMapUtilities, "renderWarningOnMap").mockImplementation(() => {});
+      expect(s.setEntities([{ ...plain("a"), size: 40 }])).toBe(true);
+      expect(a.remove).toHaveBeenCalled();
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
     });
   });
 

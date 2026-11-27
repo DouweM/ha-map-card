@@ -14885,6 +14885,9 @@ class EntityConfig {
     this.prefix = config.display === "attribute" ? (config.prefix ? config.prefix : "") : "";
     this.suffix = config.display === "attribute" ? (config.suffix ? config.suffix : "") : "";
     this.label = config.label;
+    // The name shown on hover (or a tap on a touch screen); `tooltip: false` on
+    // the entity, or on the card for all of them, leaves it out.
+    this.showTooltip = config.tooltip ?? defaults?.tooltip ?? true;
     this.size = config.size ? config.size : 48;
     // If historyLineColor not set, inherit icon color
     this.color = config.color ?? this._generateRandomColor();
@@ -16407,6 +16410,36 @@ class Entity {
   }
 
   /**
+   * Whether this config draws only a marker: no history, circle or GeoJSON,
+   * nothing subscribed. Only such an entity can be added or removed in place
+   * (EntitiesRenderService.setEntities); anything more rebuilds the map.
+   * @param {EntityConfig} config
+   * @returns {boolean}
+   */
+  static isPlain(config) {
+    return !config.hasHistory && !config.usingDateRangeManager && !config.historyStartEntity
+      && !config.historyEndEntity && !config.circleConfig?.enabled && !config.geoJsonConfig?.enabled;
+  }
+
+  /**
+   * Take a plain entity's marker off the map (see isPlain).
+   * @param {L.MarkerClusterGroup} [clusterGroup] the map's current cluster
+   *   group, which may hold the marker even when this entity never noted it
+   */
+  remove(clusterGroup = null) {
+    if (this._onZoomEnd) {
+      this.map.off("zoomend", this._onZoomEnd);
+      this._onZoomEnd = null;
+    }
+    if (this.marker) {
+      clusterGroup?.removeLayer(this.marker);
+      if (this._clusterGroup && this._clusterGroup !== clusterGroup) this._clusterGroup.removeLayer(this.marker);
+      this.marker.remove();
+      this.marker = null;
+    }
+  }
+
+  /**
    * Remove and rebuild the marker in place (preserving cluster membership).
    * @private
    */
@@ -16736,7 +16769,7 @@ class Entity {
     // Instant hover label: a Leaflet tooltip opens on mouseover with no delay,
     // unlike the native `title` attribute (which the browser holds ~1s). The
     // distance feature (setup) rebinds a permanent tooltip when configured.
-    if (!this.config.distanceEntity) {
+    if (!this.config.distanceEntity && this.config.showTooltip !== false) {
       marker.bindTooltip(this.tooltip, {
         direction: "top",
         offset: [0, -this.config.size / 2 - 4]
@@ -16903,7 +16936,8 @@ class MapConfig {
           historyStart: this.historyStart,
           historyEnd: this.historyEnd,
           // Is the date range manager enabled
-          dateRangeManagerEnabled: (!!this.historyDateSelection)
+          dateRangeManagerEnabled: (!!this.historyDateSelection),
+          tooltip: inputConfig.tooltip,
       });
     });
 
@@ -16941,9 +16975,11 @@ class MapConfig {
           this._setConfigWithDefault(inputConfig.tile_layer_attribution, '&copy; <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>')
         )
       : null;
-    if(!(Number.isFinite(this.x) && Number.isFinite(this.y)) && this.focusEntity == null && this.entities.length == 0) {
-      throw new Error("We need a map latitude & longitude; set at least [x, y], a focus_entity or have at least 1 entities defined.");
-    }
+    // Nothing to place the map by yet: no [x, y], no focus_entity, no entities.
+    // A card that fills its entities in later (auto-entities from a template)
+    // is built before they arrive; it waits for them instead of erroring, and
+    // draws once a config with something to show comes in.
+    this.isEmpty = !(Number.isFinite(this.x) && Number.isFinite(this.y)) && this.focusEntity == null && this.entities.length == 0;
     Logger.debug(`[MapConfig]: created with title: ${this.title}, focusEntity: ${this.focusEntity}, x: ${this.x}, y: ${this.y}, zoom: ${this.zoom}, cardSize: ${this.cardSize}, entities: ${this.entities.map(e => e.id)}, wms: ${this.wms.map(l => l.url)}, tileLayers: ${this.tileLayers.map(l => l.url)}, plugins: ${this.plugins.map(p => p.name)}, historyStart: ${this.historyStart}, historyEnd: ${this.historyEnd}, historyDateSelection: ${this.historyDateSelection}, themeMode: ${this.themeMode}, mapOptions: ${this.mapOptions}, focusFollow: ${this.focusFollow}`);
   }
 
@@ -20177,6 +20213,48 @@ class EntitiesRenderService {
     }
   }
 
+  /**
+   * Swap to a new list of entities without rebuilding the map: an entity whose
+   * config is unchanged keeps its marker, new ones are added, gone ones
+   * removed, in the new order (which a spread follows). Only plain entities
+   * (Entity.isPlain) can come or go this way; returns false, changing nothing,
+   * when any other would, and the caller rebuilds.
+   * @param {[EntityConfig]} entityConfigs
+   * @returns {boolean}
+   */
+  setEntities(entityConfigs) {
+    const key = (config) => JSON.stringify(config);
+    const old = new Map();
+    for (const entity of this.entities) {
+      const k = key(entity.config);
+      old.set(k, [...(old.get(k) ?? []), entity]);
+    }
+    const plan = entityConfigs.map((config) => {
+      const kept = old.get(key(config))?.shift();
+      return kept ? {entity: kept} : {config};
+    });
+    const gone = [...old.values()].flat();
+    if (plan.some((p) => p.config && !Entity.isPlain(p.config)) || gone.some((e) => !Entity.isPlain(e.config))) {
+      return false;
+    }
+    gone.forEach((entity) => entity.remove(this.markerClusterGroup));
+    this.entityConfigs = entityConfigs;
+    this.entities = plan.map((p) => {
+      if (p.entity) return p.entity;
+      try {
+        const entity = new Entity(p.config, this.hass, this.map, this.historyService, this.dateRangeManager, this.linkedEntityService, this.isDarkMode);
+        entity.setup(this.markerClusterGroup);
+        return entity;
+      } catch (e) {
+        Logger.error("Entity: " + p.config.id + " skipped due to missing data", e);
+        HaMapUtilities.renderWarningOnMap(this.map, "Entity: " + p.config.id + " could not be loaded. See console for details.");
+        return null;
+      }
+    }).filter(v => v);
+    Logger.debug(`[EntitiesRenderService.setEntities]: ${gone.length} removed, ${plan.filter(p => p.config).length} added in place`);
+    return true;
+  }
+
   _setupFollowPauseListeners() {
     this._pauseFollow = () => {
       if (this._isAutoFitting) { return; }
@@ -20394,6 +20472,7 @@ class EntitiesRenderService {
         if (entity.marker && entity.config.group !== false && this.map.hasLayer(entity.marker)) {
           this.map.removeLayer(entity.marker);
           this.markerClusterGroup.addLayer(entity.marker);
+          entity._clusterGroup = this.markerClusterGroup;
         }
       });
     } else {
@@ -20409,6 +20488,7 @@ class EntitiesRenderService {
         if (entity.marker && !this.map.hasLayer(entity.marker)) {
           entity.marker.addTo(this.map);
         }
+        entity._clusterGroup = null;
       });
     }
   }
@@ -21120,6 +21200,12 @@ class MapCard extends i {
     if (this.map) {
       this._teardown();
     }
+    // Nothing to place the map by yet (MapConfig.isEmpty): wait for a config
+    // that has, rather than draw a map with no view.
+    if (this._config.isEmpty) {
+      Logger.debug("[MapCard] No entities or centre yet; waiting");
+      return;
+    }
 
     this.themeMode = this._config.themeMode;
     this.map = this._setupMap();
@@ -21158,14 +21244,47 @@ class MapCard extends i {
   }
 
   firstUpdated() {
-    if (this.hass) {
+    this._watchShown();
+    if (this.hass && this._isShown()) {
       this.setup();
     }
   };
 
+  /**
+   * Whether the card is laid out at all. A dashboard can hold many copies of a
+   * map, each hidden by a visibility condition (display: none somewhere above
+   * it) until its case comes up; building a Leaflet map, its tiles and its
+   * overlays for each is most of the cost of such a view. A hidden card waits,
+   * and is built when it is first shown.
+   */
+  _isShown() {
+    return this.getClientRects().length > 0;
+  }
+
+  /** Build the map once a card that was hidden at setup time is shown. */
+  _watchShown() {
+    if (typeof ResizeObserver !== "function") return;
+    if (!this._shownObserver) {
+      this._shownObserver = new ResizeObserver(() => {
+        if (this.setupNeeded && this._isShown()) {
+          this.requestUpdate();
+        }
+      });
+      this._shownObserver.observe(this);
+    }
+    // The element itself may be inline, which a ResizeObserver always sees as
+    // 0 x 0; its ha-card is a block that gets a size when shown. On first mount
+    // it only exists from firstUpdated on, which calls this again.
+    const card = this.shadowRoot?.querySelector?.("ha-card");
+    if (card && card !== this._shownCard) {
+      this._shownObserver.observe(card);
+      this._shownCard = card;
+    }
+  }
+
   render() {
 
-    if (this.setupNeeded && this.hass && this.shadowRoot?.querySelector('#map')) {
+    if (this.setupNeeded && this.hass && this.shadowRoot?.querySelector('#map') && this._isShown()) {
       this.setup();
     }
 
@@ -21216,6 +21335,7 @@ class MapCard extends i {
   }
 
   _fitMap() {
+    if (!this.map || !this.initialViewRenderService) return;
     this.initialViewRenderService.setup();
   }
 
@@ -21347,9 +21467,40 @@ class MapCard extends i {
 
 
   setConfig(config) {
+    const next = new MapConfig(config);
+    // A card that fills its entities in (auto-entities) sets a new config each
+    // time its list changes. When nothing but the entities changed, and the
+    // map is already drawn, change its markers in place: rebuilding the map
+    // reloads every tile and overlay. An identical config changes nothing.
+    if (this.map && !this.setupNeeded && this.config && this.map._loaded && !next.isEmpty
+        && this._sameButEntities(this.config, config)
+        && this.entitiesRenderService.setEntities(next.entities)) {
+      const changed = JSON.stringify(this.config.entities ?? []) !== JSON.stringify(config.entities ?? []);
+      this.config = config;
+      this._config = next;
+      this.initialViewRenderService.config = next;
+      if (changed) {
+        // As a rebuild would: the view the config asks for, now with these
+        // entities. Through setup(), which waits until the map has a size: a
+        // hidden map fitted now would come back at world zoom.
+        try {
+          this.initialViewRenderService.setup();
+        } catch (e) {
+          Logger.error(e);
+        }
+      }
+      this.requestUpdate();
+      return;
+    }
     this.config = config;
-    this._config = new MapConfig(config);
+    this._config = next;
     this.setupNeeded = true;
+  }
+
+  /** Whether two card configs differ in their `entities` at most. */
+  _sameButEntities(a, b) {
+    const rest = (c) => JSON.stringify({...c, entities: undefined});
+    return rest(a) === rest(b);
   }
 
   // The height of your card. Home Assistant uses this to automatically
@@ -21360,6 +21511,7 @@ class MapCard extends i {
 
   connectedCallback() {
     super.connectedCallback();
+    this._watchShown();
     Logger.debug("[MapCard.connectedCallback] called");
     if (this.setupNeeded) {
       this.requestUpdate();
@@ -21385,6 +21537,9 @@ class MapCard extends i {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._shownObserver?.disconnect();
+    this._shownObserver = undefined;
+    this._shownCard = undefined;
     Logger.debug("[MapCard.disconnectedCallback] called");
     if (this.map) {
       this._teardown();

@@ -111,7 +111,8 @@ export default class MapConfig {
           historyStart: this.historyStart,
           historyEnd: this.historyEnd,
           // Is the date range manager enabled
-          dateRangeManagerEnabled: (!!this.historyDateSelection)
+          dateRangeManagerEnabled: (!!this.historyDateSelection),
+          tooltip: inputConfig.tooltip,
       });
     });
 
@@ -149,9 +150,11 @@ export default class MapConfig {
           this._setConfigWithDefault(inputConfig.tile_layer_attribution, '&copy; <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>')
         )
       : null;
-    if(!(Number.isFinite(this.x) && Number.isFinite(this.y)) && this.focusEntity == null && this.entities.length == 0) {
-      throw new Error("We need a map latitude & longitude; set at least [x, y], a focus_entity or have at least 1 entities defined.");
-    }
+    // Nothing to place the map by yet: no [x, y], no focus_entity, no entities.
+    // A card that fills its entities in later (auto-entities from a template)
+    // is built before they arrive; it waits for them instead of erroring, and
+    // draws once a config with something to show comes in.
+    this.isEmpty = !(Number.isFinite(this.x) && Number.isFinite(this.y)) && this.focusEntity == null && this.entities.length == 0;
     Logger.debug(`[MapConfig]: created with title: ${this.title}, focusEntity: ${this.focusEntity}, x: ${this.x}, y: ${this.y}, zoom: ${this.zoom}, cardSize: ${this.cardSize}, entities: ${this.entities.map(e => e.id)}, wms: ${this.wms.map(l => l.url)}, tileLayers: ${this.tileLayers.map(l => l.url)}, plugins: ${this.plugins.map(p => p.name)}, historyStart: ${this.historyStart}, historyEnd: ${this.historyEnd}, historyDateSelection: ${this.historyDateSelection}, themeMode: ${this.themeMode}, mapOptions: ${this.mapOptions}, focusFollow: ${this.focusFollow}`);
   }
 
